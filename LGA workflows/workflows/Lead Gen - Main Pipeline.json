@@ -1,0 +1,420 @@
+{
+  "name": "Lead Gen - Main Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Main Pipeline\nIngest → Normalize → Filter → Qualify (LLM) → Store (Postgres) → Notify (Email).\n\nBefore running: create credentials named exactly:\n- Postgres account → 'Lead Gen Postgres'\n- Header Auth → 'OpenAI Header Auth' (header: Authorization, value: Bearer sk-...)\n- resend → for the Send Email node\n\nThen set this workflow's Error Workflow (Settings → gear icon) to the imported 'Lead Gen - Error Workflow'.",
+        "height": 268,
+        "width": 932
+      },
+      "id": "03d76e29-17e6-4b9d-8610-369478c623e3",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -736,
+        -272
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours"
+            }
+          ]
+        }
+      },
+      "id": "60a76779-b250-466e-ab98-fac9d666f02d",
+      "name": "Every Hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -480,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: \"openai/gpt-oss-120b\",\n  response_format: { type: \"json_object\" },\n  messages: [\n    {\n      role: \"system\",\n      content: 'You score remote job listings to judge whether the hiring company is a good prospect for an automation / n8n / AI-agent freelancer or agency. Reply ONLY with JSON: {\"score\": 0-100, \"reason\": \"short outreach-ready explanation\", \"tags\": [\"tag1\",\"tag2\"]}. Score high when the listing involves workflows, integrations, automation, AI agents, chatbots, or manual operations work that could be automated or outsourced. Score 0 if unrelated.'\n    },\n    {\n      role: \"user\",\n      content: `Title: ${$json.title}\\n\\nDescription: ${$json.description}`\n    }\n  ]\n}) }}",
+        "options": {}
+      },
+      "id": "1566bacb-8e8c-42c3-991e-b44b4258f668",
+      "name": "Qualify Lead (LLM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        240
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "65jpzQ2EeMa1WL7y",
+          "name": "Header Auth account 3"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const llmResults = $input.all();                           // all 8 Groq responses\nconst originals  = $('Filter by Age + Checkpoint').all();  // the 8 leads they belong to\n\nreturn llmResults.map((item, i) => {\n  let parsed;\n  try {\n    parsed = JSON.parse(item.json.choices[0].message.content);\n  } catch (e) {\n    parsed = { score: 0, reason: 'parse_error', tags: [] };   // never let one bad reply crash the batch\n  }\n\n  return {\n    json: {\n      ...originals[i].json,      // title, url, source_post_id, ...\n      score: parsed.score,\n      reason: parsed.reason,\n      tags: parsed.tags\n    }\n  };\n});"
+      },
+      "id": "21366de9-3a76-4ea6-a55d-3714392f1679",
+      "name": "Parse Qualification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH l AS (\n  INSERT INTO leads (source, source_post_id, title, description, url, author, posted_at)\n  VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7))\n  ON CONFLICT (source, source_post_id)\n  DO UPDATE SET title = EXCLUDED.title\n  RETURNING id\n)\nINSERT INTO qualifications (lead_id, score, reason, tags, model_used)\nSELECT id, $8, $9, $10, 'gpt-4o-mini' FROM l\nRETURNING lead_id, score, reason;",
+        "options": {
+          "queryReplacement": "={{ [$json.source, $json.source_post_id, $json.title, $json.description, $json.url, $json.author, $json.created_utc, $json.score, $json.reason, $json.tags] }}"
+        }
+      },
+      "id": "6fbce8b5-a2e4-4d45-81fa-434e734744bb",
+      "name": "Store Lead + Qualification",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        960,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "H6gYZValPdAnMsST",
+          "name": "Postgres account 3"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.score }}",
+              "rightValue": 70,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              },
+              "id": "a273a3d9-35ac-4f3b-8684-8b8a372e8c1a"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f33b11c3-b89e-41a0-97fc-c1a5c1a19379",
+      "name": "Score >= 70?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "  https://api.resend.com/emails",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  from: \"onboarding@resend.dev\",\n  to: \"YOUR_EMAIL_HERE\",\n  subject: \"New hot lead (\" + $json.score + \"): \" + $('Parse Qualification').item.json.title,\n  html: `<p><b>Score:</b> ${$json.score}</p>\n         <p><b>Why:</b> ${$json.reason}</p>\n         <p><b>Company:</b> ${$('Parse Qualification').item.json.author}</p>\n         <p><a href=\"${$('Parse Qualification').item.json.url}\">View listing</a></p>`\n}) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1424,
+        80
+      ],
+      "id": "1dba46ff-4d66-48a4-8a54-e76d6a80f8c3",
+      "name": "HTTP Request",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "07a5MDxhta04DE13",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://remoteok.com/api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "leadgen-bot/0.1 (contact: YOUR_EMAIL_HERE)"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -240,
+        240
+      ],
+      "id": "3ff3f95d-ebce-4765-a022-8e20553452d1",
+      "name": "HTTP Request1"
+    },
+    {
+      "parameters": {
+        "url": "https://www.freelancer.com/api/projects/0.1/projects/active/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "automation"
+            },
+            {
+              "name": "limit",
+              "value": "50"
+            },
+            {
+              "name": "full_description",
+              "value": "true"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "leadgen-bot/0.1 (contact: bhoomikawagh383gmail.com)"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f2095d20-cceb-4da2-8f4a-7cb69c691d6d",
+      "name": "Fetch Freelancer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -176,
+        448
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const projects = $input.first().json.result?.projects || [];\n\nreturn projects.map(p => {\n  const budget = p.budget ? `Budget: ${p.budget.minimum}-${p.budget.maximum} ${p.currency?.code || ''}. ` : '';\n  return {\n    json: {\n      source: 'freelancer',\n      source_post_id: String(p.id),\n      title: p.title,\n      description: (budget + (p.description || p.preview_description || '')).slice(0, 1000),\n      url: `https://www.freelancer.com/projects/${p.seo_url}`,\n      author: 'Freelancer.com client',\n      created_utc: p.time_submitted || p.submitdate\n    }\n  };\n});"
+      },
+      "id": "ad12039b-0315-4df3-8292-d85c5db04bfe",
+      "name": "Normalize Freelancer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        64,
+        448
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "0edd2ea9-6bdc-45bc-908f-4efe057cce59",
+      "name": "Merge Sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        320,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const MAX_AGE_DAYS = 30;\nconst cutoffByAge = Date.now() / 1000 - (MAX_AGE_DAYS * 24 * 60 * 60);\n\nconst staticData = $getWorkflowStaticData('global');\nconst lastChecked = staticData.lastCheckedAt || 0;\n\nconst filtered = items.filter(item => {\n  const t = item.json.created_utc;\n  return t >= cutoffByAge && t > lastChecked;\n});\n\nif (items.length > 0) {\n  const newest = Math.max(...items.map(i => i.json.created_utc));\n  if (newest > lastChecked) staticData.lastCheckedAt = newest;\n}\n\nreturn filtered;"
+      },
+      "id": "1a8f86e8-fd28-4348-971e-633bdec898dc",
+      "name": "Filter by Age + Checkpoint",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const allItems = $input.all();\n\nconst relevantTags = ['automation', 'api', 'no-code', 'nocode', 'ai', 'chatbot'];\n\nreturn allItems\n  // skip the metadata item — it has no \"position\" or \"tags\" field like real jobs do\n  .filter(item => item.json.position && item.json.tags)\n  .filter(item => item.json.tags.some(t => relevantTags.includes(t.toLowerCase())))\n  .map(item => {\n    const j = item.json;\n    return {\n      json: {\n        source: 'remoteok',\n        source_post_id: String(j.id),\n        title: j.position,\n        description: j.description ? j.description.replace(/<[^>]*>/g, '').slice(0, 1000) : '',\n        url: j.url,\n        author: j.company,\n        created_utc: j.epoch\n      }\n    };\n  });"
+      },
+      "id": "e5cf60cf-a3fd-41fe-9f3d-cdb42a23af7e",
+      "name": "Normalize Posts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        240
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Every Hour": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Freelancer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qualify Lead (LLM)": {
+      "main": [
+        [
+          {
+            "node": "Parse Qualification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Qualification": {
+      "main": [
+        [
+          {
+            "node": "Store Lead + Qualification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Lead + Qualification": {
+      "main": [
+        [
+          {
+            "node": "Score >= 70?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score >= 70?": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request1": {
+      "main": [
+        [
+          {
+            "node": "Normalize Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Freelancer": {
+      "main": [
+        [
+          {
+            "node": "Normalize Freelancer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Freelancer": {
+      "main": [
+        [
+          {
+            "node": "Merge Sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Sources": {
+      "main": [
+        [
+          {
+            "node": "Filter by Age + Checkpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter by Age + Checkpoint": {
+      "main": [
+        [
+          {
+            "node": "Qualify Lead (LLM)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Posts": {
+      "main": [
+        [
+          {
+            "node": "Merge Sources",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Filter by Age + Checkpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "394489ea-0671-4a38-807c-297055e60c1f",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "e47ba0d384f083aba98cc9abb0b16def6c0dce262201d77927bad77a7f1e29b6"
+  },
+  "nodeGroups": [],
+  "id": "NARATFGJXYwUHxLn",
+  "tags": []
+}

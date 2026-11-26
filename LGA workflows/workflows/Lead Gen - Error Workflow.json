@@ -1,0 +1,142 @@
+{
+  "name": "Lead Gen - Error Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Error Workflow\nTriggers automatically whenever the Main Pipeline throws an error (once linked in its Settings). Logs the failure to failed_items and emails you.",
+        "height": 172,
+        "width": 300
+      },
+      "id": "5cce18cd-35ae-4305-af1e-b3bed1a4e6ac",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "34be6e3b-6ae7-4baa-a686-b18f75850c27",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $json;\nreturn [{\n  json: {\n    source: e.workflow?.name || 'unknown',\n    raw_payload: JSON.stringify(e),\n    error_message: e.execution?.error?.message || JSON.stringify(e).slice(0, 500)\n  }\n}];"
+      },
+      "id": "c4639537-6cf8-4a4e-99ed-008a9830c450",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO failed_items (source, raw_payload, error_message) VALUES ($1, $2::jsonb, $3);",
+        "options": {
+          "queryReplacement": "={{ [$json.source, $json.raw_payload, $json.error_message] }}"
+        }
+      },
+      "id": "78444c9f-6f46-455b-bcda-ea2c3f9cdc69",
+      "name": "Write to failed_items",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        224
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "H6gYZValPdAnMsST",
+          "name": "Postgres account 3"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.resend.com/emails",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"from\": \"onboarding@resend.dev\",\n  \"to\": \"YOUR_EMAIL_HERE\",\n  \"subject\": \"Pipeline failure: {{$json.source}}\",\n  \"html\": \"<p>Error: {{$json.error_message}}</p>\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        704,
+        224
+      ],
+      "id": "54f0ed30-0b82-4147-84b1-fa33ff4768d2",
+      "name": "HTTP Request",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "07a5MDxhta04DE13",
+          "name": "Header Auth account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Write to failed_items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write to failed_items": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "e206e82e-6109-4bb6-860b-141783cc25b7",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "e47ba0d384f083aba98cc9abb0b16def6c0dce262201d77927bad77a7f1e29b6"
+  },
+  "nodeGroups": [],
+  "id": "YNg1hbeL9J6FRZZj",
+  "tags": []
+}
